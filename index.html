@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>採樣地圖紀錄</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        /* 全螢幕設定，像 App 一樣 */
+        body, html { margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        
+        /* 地圖佔滿全螢幕 */
+        #map { height: 100%; width: 100%; z-index: 1; }
+
+        /* 上方輸入列 */
+        .top-bar {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            right: 10px;
+            z-index: 1000;
+            background: rgba(255, 255, 255, 0.95);
+            padding: 10px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+            display: flex;
+            gap: 8px;
+        }
+        
+        input {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #ccc;
+            border-radius: 8px;
+            font-size: 16px; /* 防止 iOS 自動縮放 */
+        }
+
+        /* 下方按鈕區 */
+        .bottom-controls {
+            position: absolute;
+            bottom: 20px;
+            left: 10px;
+            right: 10px;
+            z-index: 1000;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .main-btn {
+            background-color: #34c759; /* 鮮豔綠色 */
+            color: white;
+            border: none;
+            padding: 18px;
+            font-size: 18px;
+            font-weight: bold;
+            border-radius: 50px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+            text-align: center;
+            touch-action: manipulation; /* 優化觸控 */
+        }
+        
+        .main-btn:active { transform: scale(0.98); }
+
+        .sub-controls {
+            display: flex;
+            gap: 10px;
+        }
+
+        .btn-small {
+            flex: 1;
+            padding: 12px;
+            border: none;
+            border-radius: 12px;
+            font-size: 14px;
+            font-weight: 600;
+            background: rgba(255,255,255,0.9);
+            color: #333;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+
+        /* 紀錄確認的彈出提示 */
+        #toast {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0,0,0,0.8);
+            color: white;
+            padding: 15px 25px;
+            border-radius: 25px;
+            z-index: 2000;
+            display: none;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="top-bar">
+        <input type="text" id="sampleName" placeholder="樣本編號 (例如 S01)">
+        <input type="text" id="note" placeholder="備註 (池水綠)">
+    </div>
+
+    <div id="map"></div>
+    <div id="toast">✅ 已記錄！</div>
+
+    <div class="bottom-controls">
+        <button class="main-btn" onclick="recordPoint()">📍 點我記錄位置</button>
+        <div class="sub-controls">
+            <button class="btn-small" onclick="exportCSV()">📤 匯出 Excel</button>
+            <button class="btn-small" style="color:red" onclick="clearData()">🗑️ 清除</button>
+        </div>
+    </div>
+
+<script>
+    // 初始化地圖 (預設高雄楠梓)
+    var map = L.map('map', {zoomControl: false}).setView([22.72, 120.30], 13);
+    
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '© OpenStreetMap',
+        maxZoom: 19
+    }).addTo(map);
+
+    var currentLat = 0, currentLng = 0;
+    var userMarker = null;
+    var recordedPoints = [];
+
+    // 自動定位 (要求高精度)
+    function startGPS() {
+        if (navigator.geolocation) {
+            navigator.geolocation.watchPosition(
+                function(pos) {
+                    currentLat = pos.coords.latitude;
+                    currentLng = pos.coords.longitude;
+                    
+                    // 藍色點代表自己
+                    if (!userMarker) {
+                        userMarker = L.circleMarker([currentLat, currentLng], {
+                            color: '#2196F3', radius: 8, fillOpacity: 1
+                        }).addTo(map).bindPopup("你現在在這");
+                        map.setView([currentLat, currentLng], 18);
+                    } else {
+                        userMarker.setLatLng([currentLat, currentLng]);
+                    }
+                },
+                function(err) { console.log("GPS Error"); },
+                { enableHighAccuracy: true, maximumAge: 1000 }
+            );
+        } else {
+            alert("你的手機不支援 GPS");
+        }
+    }
+
+    // 記錄點位
+    function recordPoint() {
+        if (currentLat === 0) { alert("正在抓取 GPS 訊號，請稍等..."); return; }
+
+        var nameInput = document.getElementById('sampleName');
+        var noteInput = document.getElementById('note');
+        var name = nameInput.value || "未命名";
+        var note = noteInput.value || "";
+        var time = new Date().toLocaleString('zh-TW', {hour12: false});
+
+        // 儲存資料
+        recordedPoints.push({ name, note, lat: currentLat, lng: currentLng, time });
+        
+        // 在地圖上畫紅圈 (樣本點)
+        L.circleMarker([currentLat, currentLng], {
+            color: 'red', fillColor: '#f03', fillOpacity: 0.8, radius: 10
+        }).addTo(map).bindPopup(`<b>${name}</b><br>${note}`);
+
+        // 儲存到手機
+        localStorage.setItem('field_data', JSON.stringify(recordedPoints));
+
+        // 顯示成功提示
+        var toast = document.getElementById('toast');
+        toast.style.display = 'block';
+        setTimeout(() => toast.style.display = 'none', 1500);
+
+        // 智慧清空 (保留編號前綴，方便下一筆)
+        // nameInput.value = ""; // 如果想清空就解開這行
+        noteInput.value = "";
+    }
+
+    // 匯出 CSV
+    function exportCSV() {
+        if (recordedPoints.length === 0) { alert("還沒記錄任何資料喔！"); return; }
+        
+        let csvContent = "\uFEFF編號,樣本名稱,備註,緯度,經度,時間\n";
+        recordedPoints.forEach((p, index) => {
+            csvContent += `${index+1},${p.name},${p.note},${p.lat},${p.lng},${p.time}\n`;
+        });
+
+        var blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        var link = document.createElement("a");
+        var url = URL.createObjectURL(blob);
+        link.setAttribute("href", url);
+        link.setAttribute("download", `採樣紀錄_${new Date().toISOString().slice(0,10)}.csv`);
+        document.body.appendChild(link);
+        link.click();
+    }
+
+    function clearData() {
+        if(confirm("確定刪除所有紀錄？")) {
+            recordedPoints = [];
+            localStorage.removeItem('field_data');
+            location.reload();
+        }
+    }
+
+    // 啟動
+    window.onload = function() {
+        startGPS();
+        var saved = localStorage.getItem('field_data');
+        if (saved) {
+            recordedPoints = JSON.parse(saved);
+            recordedPoints.forEach(p => {
+                L.circleMarker([p.lat, p.lng], { color: 'red', fillColor: '#f03', fillOpacity: 0.5, radius: 10 }).addTo(map);
+            });
+        }
+    }
+</script>
+</body>
+</html>
